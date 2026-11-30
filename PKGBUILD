@@ -109,7 +109,7 @@ _major=7.2
 _minor=11
 _tagrel=1
 pkgver=${_major}.${_minor}
-pkgrel=3
+pkgrel=4 # The current cachyos pkgrel is 3. In pkgrel 4 we just added lld as dependency for nvidia
 
 _srctag=cachyos-${_major}.${_minor}-${_tagrel}
 _srcname=${_srctag}
@@ -700,7 +700,7 @@ _package-headers() {
 
 _package-nvidia-open() {
     pkgdesc="NVIDIA open GPU kernel modules ${_nv_ver} for the $pkgbase kernel (Turing and newer)"
-    depends=("$pkgbase=$_kernver" "nvidia-utils=${_nv_ver}" 'libglvnd')
+    depends=("$pkgbase=$_kernver" "nvidia-utils=${_nv_ver}" 'libglvnd' 'lld')
     provides=('NVIDIA-MODULE')
     conflicts=("$pkgbase-nvidia")
     license=('MIT AND GPL-2.0-only')
