@@ -170,14 +170,20 @@ sha512sums=('2aec067d7a78ce8d64869649f1fe22b9aaac25c38011aae7b666f090b2fdf12356f
 _nv_ver=620.73.04
 _nv_open_pkg="NVIDIA-kernel-module-source-${_nv_ver}"
 _nv_patches=(
-    nvidia-0002-fix-dsc-rc-parameter-tables.patch
-    nvidia-0003-fix-dp-bigscreen-beyond-war.patch
+    nvidia-0001-fix-dsc-rc-parameter-tables.patch
+    nvidia-0002-fix-dp-bigscreen-beyond-war.patch
+    nvidia-0004-Open-sysfs-config.patch
+    nvidia-0005-Fix-build-on-Linux-7.4.patch
+    nvidia-0006-fix-rmapi-insert-DMA-mapping.patch
 )
 if [ "$_build_nvidia_open" = "yes" ]; then
     source+=(
         "https://download.nvidia.com/XFree86/NVIDIA-kernel-module-source/${_nv_open_pkg}.tar.xz"
-        "${_nv_patches[0]}::${_patchsource}/misc/nvidia/0002-fix-dsc-correct-RC-parameter-tables-to-match-VESA-DS.patch"
-        "${_nv_patches[1]}::${_patchsource}/misc/nvidia/0003-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch"
+        "${_nv_patches[0]}::${_patchsource}/misc/nvidia/0001-fix-dsc-correct-RC-parameter-tables-to-match-VESA-DS.patch"
+        "${_nv_patches[1]}::${_patchsource}/misc/nvidia/0002-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch"
+        "${_nv_patches[2]}::${_patchsource}/misc/nvidia/0004-Open-sysfs-config-from-the-userspace-root-on-7.3.patch"
+        "${_nv_patches[3]}::${_patchsource}/misc/nvidia/0005-Fix-build-on-Linux-7.4.patch"
+        "${_nv_patches[4]}::${_patchsource}/misc/nvidia/0006-fix-rmapi-insert-DMA-mapping-before-DevMemoryTable-e.patch"
     )
     sha512sums+=('5ced2c7e3e9df21f8494ea439ac2103307fcbcb295a3f11e5fdf4f1dbeda3f0b13800a06f8147ebd064f98897c24e92f5de82023a8ca43a582694d951c9620c9'
                  '8c7852da8b9c469df3459e6a3359968c567014205e90230295cb34b9092a245df8813bee39baf042a2533134a4714e1514e20466d26d6ae0efaf75db61f8ab44'
