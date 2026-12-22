@@ -105,11 +105,11 @@ if [ "$_build_nvidia_open" = "yes" ]; then
     pkgname+=("$pkgbase-nvidia-open")
 fi
 
-_major=7.2
-_minor=11
+_major=7.4
+_minor=0
 _tagrel=1
 pkgver=${_major}.${_minor}
-pkgrel=4 # The current cachyos pkgrel is 3. In pkgrel 4 we just added lld as dependency for nvidia
+pkgrel=1
 
 _srctag=cachyos-${_major}.${_minor}-${_tagrel}
 _srcname=${_srctag}
