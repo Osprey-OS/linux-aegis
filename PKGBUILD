@@ -133,8 +133,8 @@ source=(
     "https://github.com/CachyOS/linux/releases/download/${_srctag}/${_srctag}.tar.gz"
     # CachyOS BORE + Cachy sauce scheduler patch
     "${_patchsource}/sched/0001-bore-cachy.patch"
-    # Kali WiFi injection patches
-    "https://gitlab.com/kalilinux/packages/linux/-/raw/kali/master/debian/patches/features/all/kali-wifi-injection.patch"
+    # Kali WiFi injection patches (rebased for Linux 7.4 cfg80211_can_set_monitor_channel)
+    "kali-wifi-injection-7.4.patch"
     "carl9170-promisc.patch::https://gitlab.com/kalilinux/packages/linux/-/raw/kali/master/debian/patches/features/all/wireless-carl9170-Enable-sniffer-mode-promisc-flag-t.patch"
     # Intel IOMMU: exclude only iGPU, keep discrete GPU under IOMMU protection
     "intel-iommu-intgpu-off.patch::https://gitlab.com/kalilinux/packages/linux/-/raw/kali/master/debian/patches/features/x86/intel-iommu-add-option-to-exclude-integrated-gpu-only.patch"
@@ -153,16 +153,16 @@ if _is_lto_kernel; then
     BUILD_FLAGS=(CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1)
 fi
 
-sha512sums=('2aec067d7a78ce8d64869649f1fe22b9aaac25c38011aae7b666f090b2fdf12356fca01601f928f9fdead421d98de5ef5832b78e264042f70796c0bde816d67e'
-            'e8c5193d510af6b17a3a6a965e5a8a1ab35766cd41c561ed3f861570028b6512b7bab93d5de0c950085e9b43650c7d1f827946076bfd5b8ce8de4e1ae9e9d2a2'
-            '76c78cafeb920aab33935ac977d8cc9f8f7997096fc80c4e9011da2bc4d419af17f3171f089498172e9903c69ff0a2696641ceb4973bc68bb54c607d6e44a9a8'
+sha512sums=('af2287223a377766e11e07d6456ad2d501ab5126ea054e714a5ab75caa0cf77b31ad73e72b58fa8eb1172924d3b419f4d2aa67dec3daa3dcfba91f249c0bffb7'
+            'b28a7a68fde60404e32f51c3df0ce31d7c023ba1a197e40231124c643feddcece5dad88ba1f169495170456635782520105d8cd8a1316ee2c6997e7028ca9f99'
+            '3f8aa1b66c137a6b55ec2f4d3b285df7b3ae4c1695c644d9df851c0730521483d9ce644477db4c44379b555f414be6e5da040fe4c2b0cf98f597f1efb97aabaf'
             'a096e22f204ae4abc0fb03676b72d12da967548e8b939ad4cd43d71f207d302190d12918e459adfdfea62a83a4abdf033c992a3807ca2da491f755ec304c52d6'
             '8e450ca438d1190257f26cdb2d7f421c85ba69a9470d3be6d5bac7f0a9cfca2695fdcac1c911916406c6048c2517396e611bcd13caad361197bc3c8144677149'
-            '1273fb6d92b09c07c0dd1393853d7541c9cc371dd107efad814f1d1b60b2715694826e7f7b502793e195da2d205bc2ca2382df6c03b987f54bb627bc8015551f'
-            'be96ac97ae6616e5dc077f91d8d015635ed7fe1b16150f8b7416e8e6d83df6b3c6c6bdefa1402de02b0a54c1dbf05191227b5c6d28bfffd93795db10728a0c98'
+            '1be62518c9df16571b34ae70990ab3329ee0005f84cba7fe1971e03ba51fa31c50175845392f6882d2581a7d36e4b63ccbcca9f625fd71ad3a72e895bb13879c'
+            '67a5169fc55a7bad82c688b989dec2ef0459139879bacc43ef3aacbaef171395086d4d690b483dca5b092de3f24e2b61af9f8b2a2bf40883b60bda6a36f635e1'
             'c751913df1c04f917917a72480e00b10db67c43dac644f8c6e86b0ce8ecd0995ce5995cdc3408c2e741374a18e5235bd9134dc400399ccf382035cff8fe1a7e8'
-            'cc57e99e9daea96332b09d034b89dd5de1360936aae1ecb9f81b0dc553b4f5c913d5cecb778b0f652988b2564db9292bf8a7c1074ab3e61872dd75420d6b0db0'
-            '40a9bda06b17cc677ba09b238ebda6ae10f208597d84ea9801a6778e2ab35e65499bd4574e4d41e9ddc04bc1a9e5e29cea15dc3b736ba9861cc468e509cb2968')
+            '98358acdbc4659edfaebffbc74303d8bceba058a5a744a92fdb7c54cfc17e820b23e343a975985ba1377001d780afc5369f30b8d808af40991234ef34526fb31'
+            '272b398204ed65b1bb77ce634cb56adf57e4bfacca4c5b3c1afa56f69d9bb4d35ff9ced36a59bbe2b0b606bb73e4951504e2c235b545250758ab01fec0d87290')
 
 ### NVIDIA open kernel modules
 # _nv_ver must match the nvidia-utils version in the Arch repos exactly,
@@ -181,9 +181,6 @@ if [ "$_build_nvidia_open" = "yes" ]; then
         "${_nv_patches[1]}::${_patchsource}/misc/nvidia/0002-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch"
         "${_nv_patches[2]}::${_patchsource}/misc/nvidia/0006-fix-rmapi-insert-DMA-mapping-before-DevMemoryTable-e.patch"
     )
-    sha512sums+=('5ced2c7e3e9df21f8494ea439ac2103307fcbcb295a3f11e5fdf4f1dbeda3f0b13800a06f8147ebd064f98897c24e92f5de82023a8ca43a582694d951c9620c9'
-                 '8c7852da8b9c469df3459e6a3359968c567014205e90230295cb34b9092a245df8813bee39baf042a2533134a4714e1514e20466d26d6ae0efaf75db61f8ab44'
-                 'b46600adf9385d408b6a8fdd7126c1db38178ed3b9cb2e8adb500082fc724446d193b0411bb661d4fde4c26b14dc0a9ee3cf73e14a4b892787e1d367b9c4ac21')
 fi
 
 export KBUILD_BUILD_HOST=athenaos
@@ -202,7 +199,7 @@ prepare() {
     local _config
     local -a _patches=(
         0001-bore-cachy.patch
-        kali-wifi-injection.patch
+        kali-wifi-injection-7.4.patch
         carl9170-promisc.patch
         intel-iommu-intgpu-off.patch
     )
