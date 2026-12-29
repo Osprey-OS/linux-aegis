@@ -105,8 +105,8 @@ if [ "$_build_nvidia_open" = "yes" ]; then
     pkgname+=("$pkgbase-nvidia-open")
 fi
 
-_major=7.3
-_minor=10
+_major=7.4
+_minor=0
 _tagrel=1
 pkgver=${_major}.${_minor}
 pkgrel=1
