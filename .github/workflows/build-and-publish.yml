@@ -14,9 +14,9 @@ permissions:
   contents: read
 
 # Serialize repo-DB updates across workflow runs too, not just across matrix
-# legs. Two concurrent pushes would otherwise race on athena.db in R2.
+# legs. Two concurrent pushes would otherwise race on osprey.db in R2.
 concurrency:
-  group: athena-repo-publish
+  group: osprey-repo-publish
   cancel-in-progress: false
 
 jobs:
@@ -57,7 +57,7 @@ jobs:
           echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
           chmod -R a+rw .
           sed -i 's/#MAKEFLAGS="-j2"/MAKEFLAGS="-j$(nproc) -l$(nproc)"/g' /etc/makepkg.conf
-          sed -i 's/#PACKAGER=".*"/PACKAGER="Athena OS GitHub Actions"/g' /etc/makepkg.conf
+          sed -i 's/#PACKAGER=".*"/PACKAGER="Osprey OS GitHub Actions"/g' /etc/makepkg.conf
 
       - name: Import GPG key
         id: gpg
@@ -120,7 +120,7 @@ jobs:
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
           set -euo pipefail
-          mkdir -p /tmp/athena-repo
+          mkdir -p /tmp/osprey-repo
 
           sudo -H -E -u builder makepkg --skipchecksums --syncdeps \
             --cleanbuild --noconfirm
@@ -146,10 +146,10 @@ jobs:
           find "$GITHUB_WORKSPACE" \
             -maxdepth 1 \
             \( -name "*.pkg.tar.zst" -o -name "*.pkg.tar.zst.sig" \) \
-            -exec mv {} /tmp/athena-repo/ \;
+            -exec mv {} /tmp/osprey-repo/ \;
 
           echo "Built artifacts:"
-          ls -lh /tmp/athena-repo
+          ls -lh /tmp/osprey-repo
 
       # One artifact per profile (kernel + headers + nvidia-open). Package
       # filenames already encode the profile (linux-aegis-offensive-* vs
@@ -160,7 +160,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: packages-${{ matrix.profile }}
-          path: /tmp/athena-repo/
+          path: /tmp/osprey-repo/
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -181,7 +181,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
-      REPO_NAME: athena
+      REPO_NAME: osprey
       REPO_ARCH: x86_64
     steps:
       - name: Setup environment
@@ -237,19 +237,19 @@ jobs:
           printf '%s:6:\n' "$FINGERPRINT" | su builder -c "gpg --import-ownertrust"
           echo "GPGKEY=$GPG_KEY_ID" >> /etc/makepkg.conf
 
-      # Merges every matrix leg's artifact into one dir, so /tmp/athena-repo
+      # Merges every matrix leg's artifact into one dir, so /tmp/osprey-repo
       # ends up holding BOTH profiles' packages.
       - name: Download packages
         if: steps.publish_enabled.outputs.enabled == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: packages-*
-          path: /tmp/athena-repo
+          path: /tmp/osprey-repo
           merge-multiple: true
 
       - name: List collected packages
         if: steps.publish_enabled.outputs.enabled == 'true'
-        run: ls -lh /tmp/athena-repo/
+        run: ls -lh /tmp/osprey-repo/
 
       # ---------------------------------------------------------------
       # Download current repo DB from R2, add new packages, re-sign
@@ -258,7 +258,7 @@ jobs:
         if: steps.publish_enabled.outputs.enabled == 'true'
         run: |
           set -euo pipefail
-          DB_PATH="/tmp/athena-repo"
+          DB_PATH="/tmp/osprey-repo"
           REMOTE_PREFIX="s3://$R2_BUCKET/$REPO_NAME/os/$REPO_ARCH"
 
           # Pull the existing DB (absent on first run)
@@ -299,8 +299,8 @@ jobs:
           shopt -s nullglob
 
           # Packages and their signatures
-          for file in /tmp/athena-repo/*.pkg.tar.zst \
-                      /tmp/athena-repo/*.pkg.tar.zst.sig; do
+          for file in /tmp/osprey-repo/*.pkg.tar.zst \
+                      /tmp/osprey-repo/*.pkg.tar.zst.sig; do
             echo "Uploading $(basename "$file")..."
             aws s3 cp "$file" "$REMOTE_PREFIX/$(basename "$file")" \
               --endpoint-url "$R2_ENDPOINT"
@@ -308,7 +308,7 @@ jobs:
 
           # DB archives and their signatures
           for ext in db.tar.gz db.tar.gz.sig files.tar.gz files.tar.gz.sig; do
-            file="/tmp/athena-repo/$REPO_NAME.$ext"
+            file="/tmp/osprey-repo/$REPO_NAME.$ext"
             [ -f "$file" ] || continue
             echo "Uploading $REPO_NAME.$ext..."
             aws s3 cp "$file" "$REMOTE_PREFIX/$REPO_NAME.$ext" \
@@ -317,13 +317,13 @@ jobs:
 
           # Unversioned names, with signatures matching the served content.
           echo "Uploading unversioned DB names..."
-          aws s3 cp "/tmp/athena-repo/$REPO_NAME.db.tar.gz" \
+          aws s3 cp "/tmp/osprey-repo/$REPO_NAME.db.tar.gz" \
             "$REMOTE_PREFIX/$REPO_NAME.db" --endpoint-url "$R2_ENDPOINT"
-          aws s3 cp "/tmp/athena-repo/$REPO_NAME.db.tar.gz.sig" \
+          aws s3 cp "/tmp/osprey-repo/$REPO_NAME.db.tar.gz.sig" \
             "$REMOTE_PREFIX/$REPO_NAME.db.sig" --endpoint-url "$R2_ENDPOINT"
-          aws s3 cp "/tmp/athena-repo/$REPO_NAME.files.tar.gz" \
+          aws s3 cp "/tmp/osprey-repo/$REPO_NAME.files.tar.gz" \
             "$REMOTE_PREFIX/$REPO_NAME.files" --endpoint-url "$R2_ENDPOINT"
-          aws s3 cp "/tmp/athena-repo/$REPO_NAME.files.tar.gz.sig" \
+          aws s3 cp "/tmp/osprey-repo/$REPO_NAME.files.tar.gz.sig" \
             "$REMOTE_PREFIX/$REPO_NAME.files.sig" --endpoint-url "$R2_ENDPOINT"
 
       # ---------------------------------------------------------------
@@ -344,7 +344,7 @@ jobs:
           }
 
           declare -A NEW_FILES NEW_NAMES
-          for f in /tmp/athena-repo/*.pkg.tar.zst; do
+          for f in /tmp/osprey-repo/*.pkg.tar.zst; do
             b=$(basename "$f")
             NEW_FILES["$b"]=1
             NEW_NAMES["$(pkgname_of "$b")"]=1
@@ -379,14 +379,19 @@ jobs:
         env:
           CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
         run: |
           set -euo pipefail
+          if [ -z "${CF_ZONE_ID:-}" ] || [ -z "${CF_API_TOKEN:-}" ] || [ -z "${R2_PUBLIC_URL:-}" ]; then
+            echo "CF_ZONE_ID / CF_API_TOKEN / R2_PUBLIC_URL not set; skipping edge cache purge."
+            exit 0
+          fi
           shopt -s nullglob
-          REPO_BASE_URL="https://hub.athenaos.org/$REPO_NAME/os/$REPO_ARCH"
+          REPO_BASE_URL="${R2_PUBLIC_URL%/}/$REPO_NAME/os/$REPO_ARCH"
           URLS=()
 
-          for f in /tmp/athena-repo/*.pkg.tar.zst \
-                   /tmp/athena-repo/*.pkg.tar.zst.sig; do
+          for f in /tmp/osprey-repo/*.pkg.tar.zst \
+                   /tmp/osprey-repo/*.pkg.tar.zst.sig; do
             URLS+=("$REPO_BASE_URL/$(basename "$f")")
           done
 
