@@ -1,0 +1,135 @@
+name: Mirror Athena Repo to Osprey R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_regex:
+        description: "Regex of Athena packages to skip (leave default to protect Osprey kernel/dory/uki; empty to mirror all)"
+        required: false
+        default: "^(linux-aegis|dory-|athena-uki-)"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osprey-repo-publish
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror [athena] -> R2 [osprey]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      SKIP_REGEX: ${{ inputs.skip_regex }}
+      ATHENA_BASE_URL: https://hub.athenaos.org/athena/os/x86_64
+      REPO_NAME: osprey
+      REPO_ARCH: x86_64
+      R2_PUBLIC_URL: https://pub-bf67e66a8c2b4b448f0aaf2788965dd3.r2.dev
+    steps:
+      - name: Install tools
+        run: |
+          pacman-key --init
+          pacman -Syu --noconfirm --needed aws-cli curl python zstd
+
+      - name: Import GPG key (if configured)
+        run: |
+          if [ -z "${GPG_PRIVATE_KEY:-}" ] || [ -z "${GPG_KEY_ID:-}" ]; then
+            echo "No GPG secrets configured; mirroring unsigned (not recommended for public repos)."
+            exit 0
+          fi
+          mkdir -p ~/.gnupg && chmod 700 ~/.gnupg
+          printf '%s\n' 'pinentry-mode loopback' >> ~/.gnupg/gpg.conf
+          printf '%s\n' 'allow-loopback-pinentry' 'default-cache-ttl 86400' >> ~/.gnupg/gpg-agent.conf
+          PASS_FILE=$(mktemp)
+          chmod 600 "$PASS_FILE"
+          trap 'rm -f "$PASS_FILE"' EXIT
+          printf '%s' "${GPG_PASSPHRASE:-}" > "$PASS_FILE"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --passphrase-file "$PASS_FILE" --pinentry-mode loopback --import
+          FPR=$(gpg --with-colons --fingerprint "$GPG_KEY_ID" | grep '^fpr' | head -1 | cut -d: -f10)
+          [ -n "$FPR" ] || { echo "Fingerprint not found for $GPG_KEY_ID" >&2; exit 1; }
+          printf '%s:6:\n' "$FPR" | gpg --import-ownertrust
+
+      - name: Mirror packages from athena.db to R2 osprey repo
+        run: |
+          set -euo pipefail
+          for v in R2_ENDPOINT R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+            [ -n "${!v:-}" ] || { echo "ERROR: Missing secret $v" >&2; exit 1; }
+          done
+
+          REMOTE_PREFIX="s3://${R2_BUCKET}/${REPO_NAME}/os/${REPO_ARCH}"
+          STAGE="/tmp/mirror-athena/stage"
+          mkdir -p "${STAGE}"
+
+          curl -fsSL -o /tmp/mirror-athena/athena.db "${ATHENA_BASE_URL}/athena.db"
+
+          mapfile -t ALL_FILES < <(
+            python3 - /tmp/mirror-athena/athena.db <<'PY'
+          import sys, tarfile
+          with tarfile.open(sys.argv[1], "r:*") as tf:
+              for m in tf.getmembers():
+                  if m.name.endswith("/desc"):
+                      data = tf.extractfile(m).read().decode("utf-8", errors="replace").splitlines()
+                      for i, line in enumerate(data):
+                          if line.strip() == "%FILENAME%" and i + 1 < len(data):
+                              print(data[i + 1].strip())
+                              break
+          PY
+          )
+
+          TO_UPLOAD=()
+          SKIPPED=0
+          for fname in "${ALL_FILES[@]}"; do
+            if [ -n "${SKIP_REGEX}" ] && [[ "${fname}" =~ ${SKIP_REGEX} ]]; then
+              echo "SKIP: ${fname}"
+              ((SKIPPED+=1))
+              continue
+            fi
+            echo "GET : ${fname}"
+            curl -fsSL --retry 3 -o "${STAGE}/${fname}" "${ATHENA_BASE_URL}/${fname}"
+            zstd -tq "${STAGE}/${fname}"
+            TO_UPLOAD+=("${STAGE}/${fname}")
+          done
+          echo "Downloaded ${#TO_UPLOAD[@]} package(s), skipped ${SKIPPED}."
+
+          aws s3 cp "${REMOTE_PREFIX}/${REPO_NAME}.db.tar.gz" "${STAGE}/${REPO_NAME}.db.tar.gz" --endpoint-url "${R2_ENDPOINT}" || true
+          aws s3 cp "${REMOTE_PREFIX}/${REPO_NAME}.files.tar.gz" "${STAGE}/${REPO_NAME}.files.tar.gz" --endpoint-url "${R2_ENDPOINT}" || true
+          [ -f "${STAGE}/${REPO_NAME}.db.tar.gz" ] && ln -sf "${REPO_NAME}.db.tar.gz" "${STAGE}/${REPO_NAME}.db"
+          [ -f "${STAGE}/${REPO_NAME}.files.tar.gz" ] && ln -sf "${REPO_NAME}.files.tar.gz" "${STAGE}/${REPO_NAME}.files"
+
+          REPO_ADD_ARGS=()
+          if [ -n "${GPG_KEY_ID:-}" ] && [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            PASS_FILE=$(mktemp)
+            chmod 600 "$PASS_FILE"
+            trap 'rm -f "$PASS_FILE"' EXIT
+            printf '%s' "${GPG_PASSPHRASE:-}" > "$PASS_FILE"
+            for f in "${TO_UPLOAD[@]}"; do
+              gpg --batch --yes --passphrase-file "$PASS_FILE" --pinentry-mode loopback \
+                -u "${GPG_KEY_ID}" --detach-sign --no-armor "${f}"
+            done
+            REPO_ADD_ARGS+=(--sign --key "${GPG_KEY_ID}")
+          fi
+
+          repo-add "${REPO_ADD_ARGS[@]}" "${STAGE}/${REPO_NAME}.db.tar.gz" "${TO_UPLOAD[@]}"
+
+          for f in "${TO_UPLOAD[@]}"; do
+            aws s3 cp "${f}" "${REMOTE_PREFIX}/$(basename "${f}")" --endpoint-url "${R2_ENDPOINT}"
+            [ -f "${f}.sig" ] && aws s3 cp "${f}.sig" "${REMOTE_PREFIX}/$(basename "${f}").sig" --endpoint-url "${R2_ENDPOINT}"
+          done
+          for ext in db.tar.gz db.tar.gz.sig files.tar.gz files.tar.gz.sig; do
+            [ -f "${STAGE}/${REPO_NAME}.${ext}" ] || continue
+            aws s3 cp "${STAGE}/${REPO_NAME}.${ext}" "${REMOTE_PREFIX}/${REPO_NAME}.${ext}" --endpoint-url "${R2_ENDPOINT}"
+          done
+          aws s3 cp "${STAGE}/${REPO_NAME}.db.tar.gz" "${REMOTE_PREFIX}/${REPO_NAME}.db" --endpoint-url "${R2_ENDPOINT}"
+          aws s3 cp "${STAGE}/${REPO_NAME}.files.tar.gz" "${REMOTE_PREFIX}/${REPO_NAME}.files" --endpoint-url "${R2_ENDPOINT}"
+          [ -f "${STAGE}/${REPO_NAME}.db.tar.gz.sig" ] && aws s3 cp "${STAGE}/${REPO_NAME}.db.tar.gz.sig" "${REMOTE_PREFIX}/${REPO_NAME}.db.sig" --endpoint-url "${R2_ENDPOINT}"
+          [ -f "${STAGE}/${REPO_NAME}.files.tar.gz.sig" ] && aws s3 cp "${STAGE}/${REPO_NAME}.files.tar.gz.sig" "${REMOTE_PREFIX}/${REPO_NAME}.files.sig" --endpoint-url "${R2_ENDPOINT}"
+
+          echo "Mirror complete: ${R2_PUBLIC_URL%/}/${REPO_NAME}/os/${REPO_ARCH}/${REPO_NAME}.db"
