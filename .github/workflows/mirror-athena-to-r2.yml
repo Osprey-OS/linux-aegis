@@ -58,6 +58,7 @@ jobs:
           printf '%s:6:\n' "$FPR" | gpg --import-ownertrust
 
       - name: Mirror packages from athena.db to R2 osprey repo
+        shell: bash
         run: |
           set -euo pipefail
           for v in R2_ENDPOINT R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
@@ -68,7 +69,21 @@ jobs:
           STAGE="/tmp/mirror-athena/stage"
           mkdir -p "${STAGE}"
 
-          curl -fsSL -o /tmp/mirror-athena/athena.db "${ATHENA_BASE_URL}/athena.db"
+          MIRRORS=(
+            "${ATHENA_BASE_URL}"
+            "https://ftp.halifax.rwth-aachen.de/athena/os/${REPO_ARCH}"
+            "https://sync.athenaos.org/athena/os/${REPO_ARCH}"
+          )
+
+          db_fetched=false
+          for base in "${MIRRORS[@]}"; do
+            if curl -fsSL --retry 2 -o /tmp/mirror-athena/athena.db "${base}/athena.db"; then
+              echo "Fetched athena.db from ${base}"
+              db_fetched=true
+              break
+            fi
+          done
+          [ "${db_fetched}" = true ] || { echo "ERROR: Could not download athena.db from any mirror." >&2; exit 1; }
 
           mapfile -t ALL_FILES < <(
             python3 - /tmp/mirror-athena/athena.db <<'PY'
@@ -85,6 +100,7 @@ jobs:
           )
 
           TO_UPLOAD=()
+          MISSING=()
           SKIPPED=0
           for fname in "${ALL_FILES[@]}"; do
             if [ -n "${SKIP_REGEX}" ] && [[ "${fname}" =~ ${SKIP_REGEX} ]]; then
@@ -92,12 +108,33 @@ jobs:
               ((SKIPPED+=1))
               continue
             fi
-            echo "GET : ${fname}"
-            curl -fsSL --retry 3 -o "${STAGE}/${fname}" "${ATHENA_BASE_URL}/${fname}"
-            zstd -tq "${STAGE}/${fname}"
-            TO_UPLOAD+=("${STAGE}/${fname}")
+            encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "${fname}")"
+            fetched=false
+            for base in "${MIRRORS[@]}"; do
+              if curl -fsSL --retry 2 -o "${STAGE}/${fname}" "${base}/${encoded}"; then
+                if [[ "${fname}" == *.zst ]] && ! zstd -tq "${STAGE}/${fname}"; then
+                  echo "WARN: invalid zstd from ${base} for ${fname}, trying next mirror"
+                  rm -f "${STAGE}/${fname}"
+                  continue
+                fi
+                echo "GET : ${fname} (from ${base})"
+                TO_UPLOAD+=("${STAGE}/${fname}")
+                fetched=true
+                break
+              fi
+            done
+            if [ "${fetched}" = false ]; then
+              echo "WARN: 404/unavailable on all mirrors, skipping ${fname}"
+              rm -f "${STAGE}/${fname}"
+              MISSING+=("${fname}")
+            fi
           done
-          echo "Downloaded ${#TO_UPLOAD[@]} package(s), skipped ${SKIPPED}."
+          echo "Downloaded ${#TO_UPLOAD[@]} package(s), skipped ${SKIPPED}, missing ${#MISSING[@]}."
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            printf 'Missing packages (skipped):\n'
+            printf '  - %s\n' "${MISSING[@]}"
+          fi
+          [ "${#TO_UPLOAD[@]}" -gt 0 ] || { echo "ERROR: No packages downloaded." >&2; exit 1; }
 
           aws s3 cp "${REMOTE_PREFIX}/${REPO_NAME}.db.tar.gz" "${STAGE}/${REPO_NAME}.db.tar.gz" --endpoint-url "${R2_ENDPOINT}" || true
           aws s3 cp "${REMOTE_PREFIX}/${REPO_NAME}.files.tar.gz" "${STAGE}/${REPO_NAME}.files.tar.gz" --endpoint-url "${R2_ENDPOINT}" || true
