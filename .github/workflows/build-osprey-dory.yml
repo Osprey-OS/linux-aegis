@@ -1,0 +1,227 @@
+name: Build and Publish osprey-dory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osprey-repo-publish
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build & Publish osprey-dory -> R2 [osprey]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      REPO_NAME: osprey
+      REPO_ARCH: x86_64
+      R2_PUBLIC_URL: https://pub-bf67e66a8c2b4b448f0aaf2788965dd3.r2.dev
+    steps:
+      - name: Setup build environment
+        run: |
+          pacman-key --init
+          pacman -Syu --noconfirm --needed aws-cli cargo curl git
+          useradd builder -m
+          echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+          sed -i 's/#MAKEFLAGS="-j2"/MAKEFLAGS="-j$(nproc) -l$(nproc)"/g' /etc/makepkg.conf
+          sed -i 's/#PACKAGER=".*"/PACKAGER="Osprey OS GitHub Actions"/g' /etc/makepkg.conf
+
+      - name: Import GPG key
+        id: gpg
+        run: |
+          if [ -z "${GPG_PRIVATE_KEY:-}" ] || [ -z "${GPG_KEY_ID:-}" ]; then
+            echo "GPG secrets not configured; skipping signing."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          su builder -c "mkdir -p ~/.gnupg && chmod 700 ~/.gnupg"
+          su builder -c "printf '%s\n' 'pinentry-mode loopback' >> ~/.gnupg/gpg.conf"
+          su builder -c "printf '%s\n' 'allow-loopback-pinentry' 'default-cache-ttl 86400' >> ~/.gnupg/gpg-agent.conf"
+          PASS_FILE=$(mktemp)
+          chmod 600 "$PASS_FILE"
+          chown builder:builder "$PASS_FILE"
+          trap 'rm -f "$PASS_FILE"' EXIT
+          printf '%s' "${GPG_PASSPHRASE:-}" > "$PASS_FILE"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | su builder -c \
+            "gpg --batch --passphrase-file '$PASS_FILE' --pinentry-mode loopback --import"
+          FPR=$(su builder -c "gpg --with-colons --fingerprint '$GPG_KEY_ID'" \
+            | grep '^fpr' | head -1 | cut -d: -f10)
+          [ -n "$FPR" ] || { echo "ERROR: Could not find fingerprint for GPG_KEY_ID=$GPG_KEY_ID" >&2; exit 1; }
+          printf '%s:6:\n' "$FPR" | su builder -c "gpg --import-ownertrust"
+          echo "GPGKEY=$GPG_KEY_ID" >> /etc/makepkg.conf
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build osprey-dory
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_DIR="/tmp/osprey-dory-build"
+          OUT_DIR="/tmp/osprey-repo"
+          mkdir -p "$BUILD_DIR" "$OUT_DIR"
+
+          cat > "$BUILD_DIR/PKGBUILD" <<'EOF'
+          # Maintainer: Osprey OS
+          pkgname=osprey-dory
+          pkgver=1.0.0
+          pkgrel=1
+          pkgdesc="Osprey OS terminal installer (Limine + signed UKIs fork of Athena OS dory)"
+          arch=('x86_64')
+          url="https://github.com/jacksonstewart/dory"
+          license=('MIT')
+          provides=('dory')
+          conflicts=('dory')
+          depends=(
+            'arch-install-scripts'
+            'dosfstools'
+            'efibootmgr'
+            'gcc-libs'
+            'glibc'
+            'limine'
+            'mokutil'
+            'parted'
+            'rate-mirrors'
+            'sbctl'
+            'sbsigntools'
+            'shim-signed'
+            'systemd-ukify'
+          )
+          optdepends=(
+            # Target-system packages installed into /mnt by dory (NOT in Live ISO depends,
+            # because limine-mkinitcpio-hook aborts mkarchiso when /efi is absent):
+            'limine-mkinitcpio-hook: installed onto target system by dory for kernel updates'
+            'limine-snapper-sync: installed onto target system by dory for Btrfs snapshots'
+            'espeakup: console screen reader support'
+            'rhvoice: speech synthesis for accessible installs'
+            'rhvoice-voice-slt: default English voice for dory'
+            'speech-dispatcher: speech output interface'
+          )
+          makedepends=('cargo' 'git')
+          options=('!lto' '!debug')
+          source=("git+https://github.com/jacksonstewart/dory.git#branch=main")
+          sha256sums=('SKIP')
+
+          prepare() {
+            cd dory
+            cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+          }
+
+          build() {
+            cd dory
+            export CARGO_TARGET_DIR=target
+            cargo build --frozen --release -p dory
+          }
+
+          package() {
+            cd dory
+            install -Dm755 "target/release/dory" "${pkgdir}/usr/bin/dory"
+            install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+          }
+          EOF
+
+          chown -R builder:builder "$BUILD_DIR" "$OUT_DIR"
+
+          cd "$BUILD_DIR"
+          # Skip runtime depends check during container build (e.g. limine/shim-signed may not be needed to compile Rust)
+          sudo -H -u builder makepkg --nodeps --cleanbuild --noconfirm
+
+          shopt -s nullglob
+          PKGS=("$BUILD_DIR"/osprey-dory-*.pkg.tar.zst)
+          [ ${#PKGS[@]} -gt 0 ] || { echo "ERROR: No osprey-dory package built." >&2; exit 1; }
+
+          if [ "${{ steps.gpg.outputs.enabled }}" = "true" ]; then
+            PASS_FILE=$(mktemp)
+            chmod 600 "$PASS_FILE"
+            chown builder:builder "$PASS_FILE"
+            trap 'rm -f "$PASS_FILE"' EXIT
+            printf '%s' "${GPG_PASSPHRASE:-}" > "$PASS_FILE"
+            for pkg in "${PKGS[@]}"; do
+              echo "Signing $(basename "$pkg")..."
+              su builder -c \
+                "gpg --batch --yes --passphrase-file '$PASS_FILE' --pinentry-mode loopback \
+                 -u '${GPG_KEY_ID}' --detach-sign --no-armor '$pkg'"
+            done
+          fi
+
+          mv "$BUILD_DIR"/osprey-dory-*.pkg.tar.zst* "$OUT_DIR/"
+          ls -lh "$OUT_DIR"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: osprey-dory
+          path: /tmp/osprey-repo/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Publish osprey-dory to R2
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in R2_ENDPOINT R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+            if [ -z "${!v:-}" ]; then
+              echo "R2 secret $v not set; skipping publish (package available as artifact)."
+              exit 0
+            fi
+          done
+
+          DB_PATH="/tmp/osprey-repo"
+          REMOTE_PREFIX="s3://${R2_BUCKET}/${REPO_NAME}/os/${REPO_ARCH}"
+
+          aws s3 cp "${REMOTE_PREFIX}/${REPO_NAME}.db.tar.gz" "${DB_PATH}/${REPO_NAME}.db.tar.gz" \
+            --endpoint-url "${R2_ENDPOINT}" || true
+          aws s3 cp "${REMOTE_PREFIX}/${REPO_NAME}.files.tar.gz" "${DB_PATH}/${REPO_NAME}.files.tar.gz" \
+            --endpoint-url "${R2_ENDPOINT}" || true
+          [ -f "${DB_PATH}/${REPO_NAME}.db.tar.gz" ] && ln -sf "${REPO_NAME}.db.tar.gz" "${DB_PATH}/${REPO_NAME}.db"
+          [ -f "${DB_PATH}/${REPO_NAME}.files.tar.gz" ] && ln -sf "${REPO_NAME}.files.tar.gz" "${DB_PATH}/${REPO_NAME}.files"
+
+          chown -R builder:builder "$DB_PATH"
+          shopt -s nullglob
+          PKGS=("$DB_PATH"/osprey-dory-*.pkg.tar.zst)
+          [ ${#PKGS[@]} -gt 0 ] || { echo "ERROR: No packages to publish." >&2; exit 1; }
+
+          REPO_ADD_ARGS=()
+          if [ "${{ steps.gpg.outputs.enabled }}" = "true" ]; then
+            REPO_ADD_ARGS+=(--sign --key "${GPG_KEY_ID}")
+          fi
+          su builder -c "repo-add ${REPO_ADD_ARGS[*]} '$DB_PATH/$REPO_NAME.db.tar.gz' ${PKGS[*]@Q}"
+
+          for file in "${DB_PATH}"/osprey-dory-*.pkg.tar.zst \
+                      "${DB_PATH}"/osprey-dory-*.pkg.tar.zst.sig; do
+            aws s3 cp "$file" "${REMOTE_PREFIX}/$(basename "$file")" --endpoint-url "${R2_ENDPOINT}"
+          done
+          for ext in db.tar.gz db.tar.gz.sig files.tar.gz files.tar.gz.sig; do
+            [ -f "${DB_PATH}/${REPO_NAME}.${ext}" ] || continue
+            aws s3 cp "${DB_PATH}/${REPO_NAME}.${ext}" "${REMOTE_PREFIX}/${REPO_NAME}.${ext}" --endpoint-url "${R2_ENDPOINT}"
+          done
+          aws s3 cp "${DB_PATH}/${REPO_NAME}.db.tar.gz" "${REMOTE_PREFIX}/${REPO_NAME}.db" --endpoint-url "${R2_ENDPOINT}"
+          aws s3 cp "${DB_PATH}/${REPO_NAME}.files.tar.gz" "${REMOTE_PREFIX}/${REPO_NAME}.files" --endpoint-url "${R2_ENDPOINT}"
+          [ -f "${DB_PATH}/${REPO_NAME}.db.tar.gz.sig" ] && aws s3 cp "${DB_PATH}/${REPO_NAME}.db.tar.gz.sig" "${REMOTE_PREFIX}/${REPO_NAME}.db.sig" --endpoint-url "${R2_ENDPOINT}"
+          [ -f "${DB_PATH}/${REPO_NAME}.files.tar.gz.sig" ] && aws s3 cp "${DB_PATH}/${REPO_NAME}.files.tar.gz.sig" "${REMOTE_PREFIX}/${REPO_NAME}.files.sig" --endpoint-url "${R2_ENDPOINT}"
+
+          # Remove superseded osprey-dory package versions
+          declare -A NEW_FILES
+          for f in "${PKGS[@]}"; do
+            NEW_FILES["$(basename "$f")"]=1
+          done
+          aws s3 ls "${REMOTE_PREFIX}/" --endpoint-url "${R2_ENDPOINT}" \
+            | awk '{print $4}' | grep -E '^osprey-dory-.*\.pkg\.tar\.zst$' \
+            | while read -r remote; do
+                [ -n "$remote" ] || continue
+                [ -n "${NEW_FILES[$remote]:-}" ] && continue
+                echo "Removing superseded $remote"
+                aws s3 rm "${REMOTE_PREFIX}/$remote" --endpoint-url "${R2_ENDPOINT}"
+                aws s3 rm "${REMOTE_PREFIX}/$remote.sig" --endpoint-url "${R2_ENDPOINT}" || true
+              done
+
+          echo "Published osprey-dory to ${R2_PUBLIC_URL%/}/${REPO_NAME}/os/${REPO_ARCH}/${REPO_NAME}.db"
