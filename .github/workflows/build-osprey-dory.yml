@@ -190,11 +190,23 @@ jobs:
           PKGS=("$DB_PATH"/osprey-dory-*.pkg.tar.zst)
           [ ${#PKGS[@]} -gt 0 ] || { echo "ERROR: No packages to publish." >&2; exit 1; }
 
-          REPO_ADD_ARGS=()
+          su builder -c "repo-add '$DB_PATH/$REPO_NAME.db.tar.gz' ${PKGS[*]@Q}"
+
           if [ "${{ steps.gpg.outputs.enabled }}" = "true" ]; then
-            REPO_ADD_ARGS+=(--sign --key "${GPG_KEY_ID}")
+            PASS_FILE=$(mktemp)
+            chmod 600 "$PASS_FILE"
+            chown builder:builder "$PASS_FILE"
+            trap 'rm -f "$PASS_FILE"' EXIT
+            printf '%s' "${GPG_PASSPHRASE:-}" > "$PASS_FILE"
+            for db in "$DB_PATH/$REPO_NAME.db.tar.gz" "$DB_PATH/$REPO_NAME.files.tar.gz"; do
+              rm -f "${db}.sig"
+              su builder -c \
+                "gpg --batch --yes --passphrase-file '$PASS_FILE' --pinentry-mode loopback \
+                 -u '${GPG_KEY_ID}' --detach-sign --no-armor '$db'"
+              [ -s "${db}.sig" ] || { echo "ERROR: Empty signature for $db" >&2; exit 1; }
+              su builder -c "gpg --verify '${db}.sig' '$db'"
+            done
           fi
-          su builder -c "repo-add ${REPO_ADD_ARGS[*]} '$DB_PATH/$REPO_NAME.db.tar.gz' ${PKGS[*]@Q}"
 
           for file in "${DB_PATH}"/osprey-dory-*.pkg.tar.zst \
                       "${DB_PATH}"/osprey-dory-*.pkg.tar.zst.sig; do

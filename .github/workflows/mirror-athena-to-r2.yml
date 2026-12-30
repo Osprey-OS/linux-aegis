@@ -154,7 +154,21 @@ jobs:
             REPO_ADD_ARGS+=(--sign --key "${GPG_KEY_ID}")
           fi
 
-          repo-add "${REPO_ADD_ARGS[@]}" "${STAGE}/${REPO_NAME}.db.tar.gz" "${TO_UPLOAD[@]}"
+          repo-add "${STAGE}/${REPO_NAME}.db.tar.gz" "${TO_UPLOAD[@]}"
+
+          if [ -n "${GPG_KEY_ID:-}" ] && [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            PASS_FILE=$(mktemp)
+            chmod 600 "$PASS_FILE"
+            trap 'rm -f "$PASS_FILE"' EXIT
+            printf '%s' "${GPG_PASSPHRASE:-}" > "$PASS_FILE"
+            for db in "${STAGE}/${REPO_NAME}.db.tar.gz" "${STAGE}/${REPO_NAME}.files.tar.gz"; do
+              rm -f "${db}.sig"
+              gpg --batch --yes --passphrase-file "$PASS_FILE" --pinentry-mode loopback \
+                -u "${GPG_KEY_ID}" --detach-sign --no-armor "${db}"
+              [ -s "${db}.sig" ] || { echo "ERROR: Empty signature for ${db}" >&2; exit 1; }
+              gpg --verify "${db}.sig" "${db}"
+            done
+          fi
 
           for f in "${TO_UPLOAD[@]}"; do
             aws s3 cp "${f}" "${REMOTE_PREFIX}/$(basename "${f}")" --endpoint-url "${R2_ENDPOINT}"

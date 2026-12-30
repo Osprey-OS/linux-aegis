@@ -256,6 +256,9 @@ jobs:
       # ---------------------------------------------------------------
       - name: Update repository database
         if: steps.publish_enabled.outputs.enabled == 'true'
+        env:
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
           DB_PATH="/tmp/osprey-repo"
@@ -286,7 +289,22 @@ jobs:
           echo "Adding ${#PKGS[@]} package(s) to the DB in one transaction:"
           printf '  %s\n' "${PKGS[@]##*/}"
 
-          su builder -c "repo-add --sign '$DB_PATH/$REPO_NAME.db.tar.gz' ${PKGS[*]@Q}"
+          su builder -c "repo-add '$DB_PATH/$REPO_NAME.db.tar.gz' ${PKGS[*]@Q}"
+
+          # Explicitly sign DB archives with --passphrase-file (never rely on agent cache)
+          PASS_FILE=$(mktemp)
+          chmod 600 "$PASS_FILE"
+          chown builder:builder "$PASS_FILE"
+          trap 'rm -f "$PASS_FILE"' EXIT
+          printf '%s' "${GPG_PASSPHRASE:-}" > "$PASS_FILE"
+          for db in "$DB_PATH/$REPO_NAME.db.tar.gz" "$DB_PATH/$REPO_NAME.files.tar.gz"; do
+            rm -f "${db}.sig"
+            su builder -c \
+              "gpg --batch --yes --passphrase-file '$PASS_FILE' --pinentry-mode loopback \
+               -u '$GPG_KEY_ID' --detach-sign --no-armor '$db'"
+            [ -s "${db}.sig" ] || { echo "ERROR: Empty signature for $db" >&2; exit 1; }
+            su builder -c "gpg --verify '${db}.sig' '$db'"
+          done
 
       # ---------------------------------------------------------------
       # Upload packages + updated DB to R2
